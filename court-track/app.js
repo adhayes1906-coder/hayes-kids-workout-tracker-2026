@@ -41,7 +41,16 @@ function icon(k, size = 20) {
 }
 const $ = (k) => document.querySelector(k),
   $$ = (k) => Array.from(document.querySelectorAll(k));
-const key = 'ct-training-v1';
+const firstSaturday = '2026-12-19';
+const scheduleKey = 'ct-schedule-v1';
+const storageKey = (season) => (season ? 'ct-weekend-v1' : 'ct-training-v1');
+function readSaved(name) {
+  try {
+    return JSON.parse(localStorage.getItem(name)) || {};
+  } catch {
+    return {};
+  }
+}
 const esc = (x) =>
   String(x ?? '').replace(
     /[&<>"']/g,
@@ -55,13 +64,38 @@ function firstMonday() {
   v.setDate(v.getDate() + ((8 - v.getDay()) % 7));
   return iso(v);
 }
-let saved = {};
-try {
-  saved = JSON.parse(localStorage.getItem(key)) || {};
-} catch {}
-const state = { week: 1, day: 0, start: firstMonday(), sessions: {}, court: {}, ...saved };
+function mondayForSaturday(date) {
+  const v = new Date(date + 'T12:00');
+  v.setDate(v.getDate() + ((6 - v.getDay()) % 7) - 5);
+  return iso(v);
+}
+function currentMonday() {
+  const v = new Date();
+  v.setDate(v.getDate() - ((v.getDay() + 6) % 7));
+  return iso(v);
+}
+const preference = readSaved(scheduleKey);
+const isSeason = () => preference.mode !== 'full' && (!preference.end || today() <= preference.end);
+const weekend = isSeason(),
+  key = storageKey(weekend);
+let saved = readSaved(key);
+const state = {
+  week: 1,
+  day: 0,
+  start: weekend ? mondayForSaturday(firstSaturday) : firstMonday(),
+  sessions: {},
+  court: {},
+  ...saved,
+  weekend,
+};
+const canTrain = () => !weekend || today() === iso(dateAt(5));
+const canPlay = () => !weekend || today() === iso(dateAt(6));
+const inSeasonTip =
+  'Skip Saturday for a game, a tournament, fatigue or a hard practice within 48 hours. No makeups on Sunday or weekdays.';
+const focusText = (week) => (weekend ? weekendFocus[week - 1][1] : caps[week - 1]);
+const skillTitle = (i) => (i ? 'Passing reads' : 'Ball handling');
 let w = state.week,
-  d = state.day,
+  d = weekend ? saturday(w) : state.day,
   view = 'workout',
   openBlocks = new Set([0]),
   step = 0;
@@ -90,6 +124,25 @@ const dateAt = (offset, week = w) => {
   x.setDate(x.getDate() + 7 * (week - 1) + offset);
   return x;
 };
+// Compare ISO calendar dates at UTC midnight to avoid a one-hour DST offset.
+function scheduledWeek() {
+  return 1 + Math.floor((Date.parse(currentMonday()) - Date.parse(state.start)) / 604800000);
+}
+function followCalendar() {
+  if (!weekend) return;
+  const elapsed = scheduledWeek() - 1;
+  if (elapsed >= 6) {
+    // Never recycle a session record when the season lasts longer than six weeks.
+    const rows = sessionRows();
+    if (rows.length) (state.archives ??= []).unshift({ start: state.start, rows });
+    state.start = iso(dateAt(0, 1 + 6 * Math.floor(elapsed / 6)));
+    state.sessions = {};
+    state.court = {};
+  }
+  w = Math.max(1, scheduledWeek());
+  d = saturday(w);
+  openBlocks = new Set([0]);
+}
 const fmt = (dt, full = false) =>
   dt.toLocaleDateString('en-US', {
     ...(full ? { weekday: 'short' } : {}),
@@ -139,11 +192,21 @@ function weeks() {
   return `<div class="week-pick"><div class="row"><h3>Training week</h3>${btn('timeline', '6-week plan ' + icon('right', 14), 'link')}</div>
  <div class="weeks">${timeline.map((t) => btn('week:' + t.week, t.week, '', `aria-label="Week ${t.week}" aria-pressed="${t.week === w}"`)).join('')}</div></div>`;
 }
-const weekName = () => timeline[w - 1].title.split(' — ')[1];
+const weekName = () => (weekend ? weekendFocus[w - 1][0] : timeline[w - 1].title.split(' — ')[1]);
 function infoWeek() {
-  return `<div class="focus"><span class="kicker">Week ${w} focus</span><h3>${weekName()}</h3><p>${record().fromBlocks ? starts[w - 1][2] + ' Take full recovery between reps. Keep the planned standing accelerations.' : caps[w - 1]}</p>${btn('timeline', 'See full progression ' + icon('arrow', 16), 'link')}</div>`;
+  return `<div class="focus"><span class="kicker">Week ${w} focus</span><h3>${weekName()}</h3><p>${record().fromBlocks ? blockPractice(w, weekend)[2] + ' Take full recovery between reps. Keep the planned standing accelerations.' : focusText(w)}</p>${btn('timeline', 'See full progression ' + icon('arrow', 16), 'link')}</div>`;
+}
+function weekendPicker() {
+  const done = stats().complete,
+    skill = sunday(w);
+  return `<aside><div class="panel picker season-picker">${weeks()}
+ <div class="sessions"><h3>${w === scheduledWeek() ? 'This weekend' : 'Week ' + w + ' preview'}</h3><div class="weekend-days">
+ ${btn('day:' + d, `<span class="letter">${done ? icon('check') : days[d].id}</span><span><strong>Saturday</strong><small>${shortTitles[d]} · ${session().minutes} min</small></span>`, 'day', 'aria-pressed="true"')}
+ ${btn('court:' + skill, `<span class="letter">${icon(state.court[w + '-' + skill] ? 'check' : 'leaf', 18)}</span><span><strong>Sunday</strong><small>Rest or easy skills</small></span>`, 'day')}
+ </div></div></div>${infoWeek()}${btn('safe', icon('shield') + 'Training safety ' + icon('right', 16), 'safe-link')}</aside>`;
 }
 function dayPick() {
+  if (weekend) return weekendPicker();
   return `<aside><div class="panel picker">${weeks()}<div class="sessions"><h3>Sessions</h3><div class="days">${days
     .map((t, i) => {
       const st = stats(w, i);
@@ -173,7 +236,7 @@ function blockHTML(block, i) {
  ${block.items
    .map(
      (x) => `<div class="exercise">
- <label class="check"><input type="checkbox" aria-label="Complete ${esc(x.name)}" data-check="${x.code}" ${record().checks[x.code] ? 'checked' : ''}><span>${icon('check', 15)}</span></label>
+ <label class="check"><input type="checkbox" ${canTrain() ? '' : 'disabled'} aria-label="Complete ${esc(x.name)}" data-check="${x.code}" ${record().checks[x.code] ? 'checked' : ''}><span>${icon('check', 15)}</span></label>
  ${btn('guide:' + x.code, `<span><strong>${x.name}</strong><small>${x.cue}</small></span><b class="dose">${x.dose}</b>${icon('right', 16)}`, 'exercise-text')}</div>`,
    )
    .join('')}
@@ -190,8 +253,9 @@ function optionalItems(day = d) {
 }
 function optionalPanel() {
   const items = optionalItems();
-  const warning =
-    w === 6
+  const warning = weekend
+    ? 'Saturday alternatives only. Use a coach-approved substitution in place of a similar drill. Skip extra running, especially on block or game weekends.'
+    : w === 6
       ? 'Take the lighter week. Save these choices for another time.'
       : record().fromBlocks
         ? 'On a block day, save extra running for another session. Choose a lighter alternative only with your coach.'
@@ -200,45 +264,104 @@ function optionalPanel() {
           : 'Only if fresh and your coach agrees. Avoid adding extra sprints after hard court or strength work.';
   return `<details class="panel optional-panel" ${record().showExtras ? 'open' : ''}><summary>${icon('plus', 19)}<span class="grow">Optional activities</span>${icon('down', 18)}</summary>
  <div><p class="tip">${warning} These choices never count toward completion. If chosen, do them before cooling down.</p>
- ${d === 2 ? '<p>Use the rhythm run or bike in place of the tempo intervals.</p>' : d === 0 ? '<p>Choose either the extra run or the bike.</p>' : ''}
+ ${weekend ? '' : d === 2 ? '<p>Use the rhythm run or bike in place of the tempo intervals.</p>' : d === 0 ? '<p>Choose either the extra run or the bike.</p>' : ''}
  ${items
    .map(
      (
        x,
        i,
-     ) => `<div class="exercise"><label class="check"><input type="checkbox" data-extra="${x.code}" aria-label="Record optional ${x.name}" ${record().checks[x.code] ? 'checked' : ''}><span>${icon('check', 15)}</span></label>
+     ) => `<div class="exercise"><label class="check"><input type="checkbox" data-extra="${x.code}" ${canTrain() ? '' : 'disabled'} aria-label="Record optional ${x.name}" ${record().checks[x.code] ? 'checked' : ''}><span>${icon('check', 15)}</span></label>
  ${btn('extra:' + i, `<span><strong>${x.name}</strong><small>${x.cue}</small></span><b class="dose">${x.dose}</b>${icon('right', 16)}`, 'exercise-text')}</div>`,
    )
    .join('')}
- <div class="row">${btn('court:0', 'Ball handling ' + icon('right', 15), 'link')}${btn('court:1', 'Passing reads ' + icon('right', 15), 'link')}</div>
+ <div class="row">${weekend ? btn('court:' + sunday(w), 'Sunday · ' + skillTitle(sunday(w)) + ' ' + icon('right', 15), 'link') : btn('court:0', 'Ball handling ' + icon('right', 15), 'link') + btn('court:1', 'Passing reads ' + icon('right', 15), 'link')}</div>
  </div></details>`;
+}
+function heroAction(st) {
+  if (weekend && !canTrain()) {
+    if (scheduledWeek() > 0 && w !== scheduledWeek())
+      return btn('week:' + scheduledWeek(), icon('calendar', 17) + 'This weekend', 'primary');
+    if (canPlay()) return btn('court:' + sunday(w), icon('leaf', 17) + 'Sunday plan', 'primary');
+    return btn('preview', icon('calendar', 17) + 'Preview Saturday', 'primary');
+  }
+  return btn(
+    st.complete ? 'log' : 'start',
+    icon(st.complete ? 'note' : 'play', 17) +
+      (st.complete
+        ? st.log
+          ? 'Review log'
+          : 'Log workout'
+        : st.done
+          ? 'Resume workout'
+          : 'Start workout'),
+    'primary',
+  );
+}
+function seasonBanner() {
+  return btn(
+    'season',
+    icon('ball', 18) + '<span><b>Basketball season</b> · Weekends only</span>' + icon('right', 17),
+    'season-banner',
+  );
 }
 function workout() {
   const { blocks, minutes, combine, more } = session(),
     st = stats();
 
-  return `<section class="hero">
+  return `${weekend ? seasonBanner() : ''}<section class="hero">
  <div class="hero-copy">
- <div class="eyebrow"><i></i> Week ${pad(w)} <em>/</em> Session ${days[d].id}</div>
+ <div class="eyebrow"><i></i> ${weekend ? 'Sat · ' + fmt(dateAt(5)) : 'Week ' + pad(w)} <em>/</em> Session ${days[d].id}</div>
  <h1>${titles[d]}</h1>
  <div class="meta"><span>${icon('time', 17)}${minutes} min</span><span>${icon('blocks', 17)}${blocks.length} blocks</span><span>${icon(combine ? 'weight' : 'track', 18)}${combine ? 'Track + strength' : more ? 'Extended sprint' : 'Sprint'}</span></div>
- <div class="hero-buttons">${btn(st.complete ? 'log' : 'start', icon(st.complete ? 'note' : 'play', 17) + (st.complete ? (st.log ? 'Review log' : 'Log workout') : st.done ? 'Resume workout' : 'Start workout'), 'primary')}${btn('options', icon('settings', 18) + 'Options', 'ghost')}</div></div></section>
+ <div class="hero-buttons">${heroAction(st)}${btn('options', icon('settings', 18) + 'Options', 'ghost')}</div></div></section>
  <div class="layout">${dayPick()}
  <div class="plan">
- <div class="row titleline"><h2>Session plan</h2><span class="fraction"><b>${st.done} / ${st.total}</b> done</span></div>${bar(st.pct)}
- <div class="row summary">${d === 0 ? btn('starts', icon('track', 17) + (record().fromBlocks ? 'Block starts · ' + startDose(w) : 'Practice starting blocks') + icon('right', 15), 'link start-link') : '<p>' + focuses[d] + '</p>'}${btn('safe', icon('shield', 16) + 'Safety', 'link')}</div>
+ <div class="row titleline"><h2>${weekend ? 'Saturday workout' : 'Session plan'}</h2><span class="fraction"><b>${st.done} / ${st.total}</b> done</span></div>${bar(st.pct)}
+ <div class="row summary">${d === 0 ? btn('starts', icon('track', 17) + (record().fromBlocks ? 'Block starts · ' + startDose(w, weekend) : 'Practice starting blocks') + icon('right', 15), 'link start-link') : '<p>' + focuses[d] + '</p>'}${btn('safe', icon('shield', 16) + 'Safety', 'link')}</div>
+ ${weekend ? `<p class="tip season-advice">${canTrain() ? '' : 'Preview only. Check off this workout on ' + fmt(dateAt(5), true) + '. '}${inSeasonTip}</p>` : ''}
  ${st.log?.pain > 2 ? '<p class="warn">Stop training and tell your parent and clinician about your pain before returning.</p>' : ''}
  ${blocks.map((b, i) => (!more && b.title === 'Cool-down' ? optionalPanel() : '') + blockHTML(b, i)).join('')}
- <div class="row logrow">${btn('log', icon('note', 18) + (st.log ? 'Review session log' : 'Log session'), 'solid')}${btn('expandall', openBlocks.size === blocks.length ? 'Collapse all' : 'Expand all', 'link')}</div>
+ <div class="row logrow">${canTrain() || st.log ? btn('log', icon('note', 18) + (st.log ? 'Review session log' : 'Log session'), 'solid') : btn('preview', icon('calendar', 18) + 'Saturday plan', 'outline')}${btn('expandall', openBlocks.size === blocks.length ? 'Collapse all' : 'Expand all', 'link')}</div>
  ${combine ? `<section class="panel court-note jump-note">${badge('jump')}<div><h3>Vertical jump training</h3><p>${d ? 'Single-leg drive and ankle strength for layups.' : 'Two-foot power for rebounds and jump stops.'} Choose Options to adjust the strength and landing drills.</p>${btn('jumpplan', 'See jump progression ' + icon('arrow', 16), 'link')}</div></section>` : ''}
- <section class="panel court-note">${badge('ball', 'sun')}<div><h3>Point guard skills</h3><p>Save these easy ball drills for a recovery day. Skip them on practice days.</p>${btn('court:' + (d === 1 ? 1 : 0), 'View ball drills ' + icon('arrow', 16), 'link')}</div></section>
- <details class="smallfocus"><summary>Week ${w} · ${weekName()}</summary><p>${caps[w - 1]}</p></details>
+ <section class="panel court-note">${badge('ball', 'sun')}<div>${weekend ? `<h3>Sunday recovery</h3><p>Rest or choose eight easy minutes of ${skillTitle(sunday(w)).toLowerCase()} if you feel fresh. No sprinting, jumping or lifting.</p>${btn('court:' + sunday(w), 'View Sunday ' + icon('arrow', 16), 'link')}` : `<h3>Point guard skills</h3><p>Save these easy ball drills for a recovery day. Skip them on practice days.</p>${btn('court:' + (d === 1 ? 1 : 0), 'View ball drills ' + icon('arrow', 16), 'link')}`}</div></section>
+ <details class="smallfocus"><summary>Week ${w} · ${weekName()}</summary><p>${focusText(w)}</p></details>
  </div></div>`;
 }
 function pageTitle(label, title, action = '') {
   return `<div class="page-title row"><div><div class="kicker">${label}</div><h1>${title}</h1></div>${action}</div>`;
 }
+function weekendCalendar() {
+  const day = saturday(w),
+    skill = sunday(w);
+  const rows = weekdaysShort
+    .map((label, i) => {
+      const sat = i === 5,
+        sun = i === 6;
+      const done = sat ? stats(w, day).complete : sun && state.court[w + '-' + skill];
+      const info = sat
+        ? 'Session ' + days[day].id + ' · ' + session(w, day).minutes + ' min'
+        : sun
+          ? 'Optional · ' + skillTitle(skill) + ' · 8 min'
+          : 'No extra training';
+      const body = `<span class="date"><small>${label}</small>${dateAt(i).getDate()}</span>${badge(sat ? ['bolt', 'track', 'timer'][day] : sun ? 'ball' : 'leaf', sun ? 'sun' : sat ? '' : 'rest')}<span class="grow"><strong>${sat ? titles[day] : sun ? 'Rest or easy skills' : 'No workout'}</strong><small>${info}</small></span>${sat || sun ? icon(done ? 'check' : 'right', 18) : ''}`;
+      return sat || sun
+        ? btn(sat ? 'day:' + day : 'court:' + skill, body, 'event')
+        : `<div class="event offday">${body}</div>`;
+    })
+    .join('');
+  return (
+    pageTitle(
+      'Weekends only',
+      'Calendar',
+      btn('dates', icon('calendar', 17) + 'Start date', 'outline'),
+    ) +
+    `<div class="layout"><aside><div class="panel picker">${weeks()}</div>${infoWeek()}</aside><div class="plan">
+ <div class="row titleline"><h2>${fmt(dateAt(0))} – ${fmt(dateAt(6))}</h2><span class="kicker">Week ${w}</span></div>
+ <div class="panel weekend-calendar">${rows}</div><p class="tip">${inSeasonTip}</p>${seasonBanner()}</div></div>`
+  );
+}
 function calendar() {
+  if (weekend) return weekendCalendar();
   const events = [
     'First-step power',
     'Ball handling',
@@ -257,7 +380,7 @@ function calendar() {
     `
  <div class="layout"><aside><div class="panel picker">${weeks()}</div>${infoWeek()}</aside><div class="plan">
  <div class="row titleline"><h2>${fmt(dateAt(0))} – ${fmt(dateAt(6))}</h2><span class="kicker">Week ${w}</span></div>
- <p class="intro">${timeline[w - 1].focus} ${caps[w - 1]}</p>
+ <p class="intro">${timeline[w - 1].focus} ${focusText(w)}</p>
  <div class="panel">${events
    .map((item, i) => {
      const m = [0, 2, 4].indexOf(i),
@@ -282,18 +405,28 @@ function calendar() {
 }
 const weekdaysShort = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const allStats = () =>
-  timeline.flatMap((t) => days.map((v, i) => ({ week: t.week, day: i, ...stats(t.week, i) })));
+  timeline.flatMap((t) =>
+    (weekend ? [saturday(t.week)] : [0, 1, 2]).map((i) => ({
+      week: t.week,
+      day: i,
+      ...stats(t.week, i),
+    })),
+  );
 function progress() {
   const all = allStats(),
     finished = all.filter((x) => x.complete).length,
     logs = all.filter((x) => x.log).sort((a, b) => b.log.date.localeCompare(a.log.date)),
     min = logs.reduce((n, x) => n + Number(x.log.minutes), 0);
-  const next = all.find((x) => !x.complete && !x.log);
+  const next = all.find((x) => (!weekend || x.week >= scheduledWeek()) && !x.complete && !x.log);
   return (
-    pageTitle('Training log', 'Progress', btn('export', icon('export', 17) + 'Export CSV', 'outline')) +
+    pageTitle(
+      weekend ? 'Basketball season' : 'Training log',
+      'Progress',
+      btn('export', icon('export', 17) + 'Export CSV', 'outline'),
+    ) +
     `
  <div class="totals">${[
-   [finished + ' / 18', 'Completed'],
+   [finished + ' / ' + all.length, 'Completed'],
    [min, 'Minutes logged'],
    [Object.values(state.court).filter(Boolean).length, 'Court days'],
  ]
@@ -303,14 +436,14 @@ function progress() {
  ${timeline
    .map((t) => {
      const row = all.filter((x) => x.week === t.week);
-     return `<div class="row"><b>Week ${t.week}</b><div>${row.map((v) => btn('visit:' + v.week + '-' + v.day, (v.complete ? icon('check', 15) : days[v.day].id) + ' ' + v.pct + '%', v.complete ? 'success' : v.done || v.log ? 'partial' : '', `aria-label="Week ${v.week}, session ${days[v.day].id}, ${v.pct} percent"`)).join('')}</div></div>`;
+     return `<div class="row"><b>Week ${t.week}${weekend ? '<small>' + fmt(dateAt(5, t.week)) + '</small>' : ''}</b><div>${row.map((v) => btn('visit:' + v.week + '-' + v.day, (v.complete ? icon('check', 15) : weekend ? shortTitles[v.day] : days[v.day].id) + ' ' + v.pct + '%', v.complete ? 'success' : v.done || v.log ? 'partial' : '', `aria-label="Week ${v.week}, session ${days[v.day].id}, ${v.pct} percent"`)).join('')}</div></div>`;
    })
    .join('')}
- </div><p class="tip">Check every exercise you finish. You can log a shortened session at any time. A partial workout stays in the log.</p>
+ </div><p class="tip">${weekend ? 'Log what you finish on Saturday, even if you stop early. Skip missed workouts.' : 'Check every exercise you finish. You can log a shortened session at any time. A partial workout stays in the log.'}</p>
  ${next ? btn('visit:' + next.week + '-' + next.day, 'Next up · Week ' + next.week + ' ' + days[next.day].id + ' ' + icon('arrow', 17), 'solid') : ''}</section>
  <section><h2>Session logs</h2><div class="panel">
- ${logs.length ? logs.map((x) => btn('review:' + x.week + '-' + x.day, `<span class="grow"><small>${fmt(new Date(x.log.date + 'T12:00'))} · Week ${x.week} ${days[x.day].id}</small><strong>${titles[x.day]}</strong><small>${x.log.minutes} min · Effort ${x.log.effort}/10 · Back pain ${x.log.pain}/10</small>${x.log.reach ? `<small>Jump reach · ${esc(x.log.reach)} in</small>` : ''}${x.log.lift ? `<small>${esc(x.log.lift)}</small>` : ''}${x.log.starts ? `<small>Blocks · ${esc(x.log.starts)}</small>` : ''}${x.log.note ? `<small class="notes">${esc(x.log.note)}</small>` : ''}</span>${icon('right', 16)}`, 'event')).join('') : `<div class="blank">${badge('note')}<h3>No sessions logged yet</h3><p>Save minutes, effort and how your back felt after each workout.</p>${btn('log', 'Log current session', 'link')}</div>`}
- </div><p class="intro">Only saved in this browser or Home Screen app. Export a copy before switching devices or clearing site data.</p></section></div>`
+ ${logs.length ? logs.map((x) => btn('review:' + x.week + '-' + x.day, `<span class="grow"><small>${fmt(new Date(x.log.date + 'T12:00'))} · Week ${x.week} ${days[x.day].id}</small><strong>${titles[x.day]}</strong><small>${x.log.minutes} min · Effort ${x.log.effort}/10 · Back pain ${x.log.pain}/10</small>${x.log.reach ? `<small>Jump reach · ${esc(x.log.reach)} in</small>` : ''}${x.log.lift ? `<small>${esc(x.log.lift)}</small>` : ''}${x.log.starts ? `<small>Blocks · ${esc(x.log.starts)}</small>` : ''}${x.log.note ? `<small class="notes">${esc(x.log.note)}</small>` : ''}</span>${icon('right', 16)}`, 'event')).join('') : `<div class="blank">${badge('note')}<h3>No sessions logged yet</h3><p>Save minutes, effort and how your back felt after each workout.</p>${canTrain() ? btn('log', 'Log current session', 'link') : btn('view:calendar', 'See weekend dates', 'link')}</div>`}
+ </div><p class="intro">Only saved in this browser or Home Screen app. Export a copy before switching devices or clearing site data.</p>${state.archives?.length ? '<details><summary>Earlier weekends</summary>' + archiveHistory(state) + '</details>' : ''}${btn('history', 'View ' + (weekend ? 'full schedule' : 'weekend') + ' history ' + icon('right', 16), 'link')}</section></div>`
   );
 }
 const exercises = Object.values(extra)
@@ -365,7 +498,7 @@ function draw(top = false) {
 }
 function focusSession(week, day) {
   w = week;
-  d = day;
+  d = weekend ? saturday(week) : day;
   view = 'workout';
   openBlocks = new Set([0]);
   save();
@@ -417,13 +550,13 @@ function startClinic() {
   modal(
     'Starting blocks',
     `<div class="kicker">Session A · Week ${w}</div>
- <h3>${startDose(w)} from blocks</h3><p>${starts[w - 1][2]} These short launches are separate. Keep your ${w === 6 ? '2 × 10 yd and 2 × 20 yd' : '4 × 10 yd and 3 × 20 yd'} standing accelerations. Allow extra time for recovery.</p>
+ <h3>${startDose(w, weekend)} from blocks</h3><p>${blockPractice(w, weekend)[2]} These short launches are separate. Keep your ${w === 6 ? '2 × 10 yd and 2 × 20 yd' : '4 × 10 yd and 3 × 20 yd'} standing accelerations. Allow extra time for recovery.</p>
  <div class="notice">${icon('shield', 22)}<p>Get clearance for crouched starts. Use secured blocks on a dry track with your coach and room to slow down. Skip blocks if the position is uncomfortable.</p></div>
  <h3>1. On your marks</h3><p>Have a coach fit and secure the pedals. Brace both feet against them. Rear knee down, hands just behind the line, neck relaxed.</p>
  <h3>2. Set</h3><p>Raise your hips to the comfortable position your coach taught you. Keep even pressure on the pedals and wait for the signal.</p>
  <h3>3. Drive out</h3><p>On the cue, push through both pedals. Drive the opposite arm, take quick first steps and let your body rise gradually. Stay in your lane. Coast to a stop, walk back and rest at least 2–3 minutes.</p>
- <details class="block-program"><summary>All six weeks</summary>${starts.map(([a, b, focus], i) => `<div class="phase"><strong>Week ${i + 1} · ${startDose(i + 1)}</strong><p>${focus}</p></div>`).join('')}</details>
- <p class="tip">Stop for back discomfort, slipping or loss of control. Save one coaching cue in your log. Optional activities stay on the plan. Save extra running for another day and keep one set of jumps and leg work.</p>
+ <details class="block-program"><summary>${weekend ? 'Saturday block sessions' : 'All six weeks'}</summary>${weekend ? [1, 4].map((week) => `<div class="phase"><strong>Week ${week} · ${startDose(week, true)}</strong><p>${blockPractice(week, true)[2]}</p></div>`).join('') : starts.map(([a, b, focus], i) => `<div class="phase"><strong>Week ${i + 1} · ${startDose(i + 1)}</strong><p>${focus}</p></div>`).join('')}</details>
+ <p class="tip">Stop for back discomfort, slipping or loss of control. Save one coaching cue in your log. Optional activities stay on the plan. ${weekend ? 'Keep landing drills grounded. Use just one easy set of leg work and skip extra runs.' : 'Save extra running for another day and keep one set of jumps and leg work.'}</p>
  ${active ? btn('offblocks', 'Turn off block practice', 'outline full') : `<form id="startsform">${choice('coach', 'Cleared for block starts', false, 'My clinician has cleared this position and a track coach will supervise.')}<button class="solid full">Use blocks in this session</button></form>`}`,
   );
   if (!active) {
@@ -441,6 +574,7 @@ function setBlocks(enabled) {
   if (enabled) {
     if (r.mode === 'extended') r.mode = 'track';
     r.jumpSet = r.second = false;
+    if (weekend) r.impact = false;
   }
   save();
   close();
@@ -455,22 +589,22 @@ function workoutOptions() {
  <label>Workout type<select name="mode">
  ${d < 2 ? `<option value="combined" ${o.mode === 'combined' ? 'selected' : ''}>Track + strength</option>` : ''}
  <option value="track" ${o.mode === 'track' ? 'selected' : ''}>Sprint only</option>
- <option value="extended" ${o.mode === 'extended' ? 'selected' : ''} ${o.extended ? '' : 'disabled'}>Sprint + optional block</option>
+ <option ${weekend ? 'hidden' : ''} value="extended" ${o.mode === 'extended' ? 'selected' : ''} ${o.extended ? '' : 'disabled'}>Sprint + optional block</option>
  </select></label>
- ${d === 0 ? choice('fromBlocks', 'Coached starting blocks', o.fromBlocks, startDose(w) + ' in addition to the standing starts. Use cleared, coached starts only. Skip the sprint add-on and extra sets.') : ''}
+ ${d === 0 ? choice('fromBlocks', 'Coached starting blocks', o.fromBlocks, startDose(w, weekend) + ' in addition to the standing starts. Use cleared, coached starts only. Skip the sprint add-on and extra sets.') : ''}
  <div id="combined">
  <h3>Vertical jump training</h3><p>${d ? 'Supported step-ups and calf raises build single-leg power for layups.' : 'Chair squats and bridges build two-foot takeoff strength.'} Use bodyweight first and add only one challenge at a time.</p>
  ${choice('machine', d ? 'MF03 Smith chest press' : 'MF03 low cable row', o.machine, d ? 'Replaces the wall push-up. Only with a compatible bench and spotter.' : 'Replaces shoulder squeezes. Requires the low cable station and a stable seat.')}
  ${d === 1 && w >= 3 && w <= 5 ? choice('plates', 'Light plate calf raise', o.plates, 'For ankle push-off. If cleared, swap standing raises for seated raises with two equal light plates from the MF03 set. No bar or extra sets.') : ''}
- ${choice('impact', 'Low plyometrics', o.impact, w === 1 || w === 6 ? 'This week uses grounded landing practice.' : d ? 'Swap weight shifts for low side hops.' : 'Swap calf rises for low jump-and-reach reps. Land softly.', w === 1 || w === 6)}
- ${w === 3 || w === 4 ? choice('jumpSet', 'Second set of low jumps', o.jumpSet, 'Only with smooth landings. Stay at one leg strength set today.') : ''}
- ${choice('second', 'Second set on the first leg exercise', o.second, 'Weeks 3–5 only. Add a set of step-ups or chair squats if recovery is good. Use just one set of jumps that day.', w < 3 || w > 5)}
+ ${choice('impact', 'Low plyometrics', o.impact, w === 1 || w === 6 || (weekend && w < 4) ? 'This week uses grounded landing practice.' : d ? 'Swap weight shifts for low side hops.' : 'Swap calf rises for low jump-and-reach reps. Land softly.', w === 1 || w === 6 || (weekend && w < 4))}
+ ${!weekend && (w === 3 || w === 4) ? choice('jumpSet', 'Second set of low jumps', o.jumpSet, 'Only with smooth landings. Stay at one leg strength set today.') : ''}
+ ${weekend ? '<p class="tip">One easy strength set per exercise. Choose at most one of block starts, low jumps or light calf weights.</p>' : choice('second', 'Second set on the first leg exercise', o.second, 'Weeks 3–5 only. Add a set of step-ups or chair squats if recovery is good. Use just one set of jumps that day.', w < 3 || w > 5)}
  </div><div id="clearance"><p class="tip" id="clearanceTip">${mfRules}</p>
  ${choice('cleared', 'Cleared and supervised', false, 'My clinician has cleared these movements and a qualified adult is here.')}</div>
  <div id="extended"><p class="tip">The add-on replaces lifting and jumps. Keep the effort comfortable. ${d === 2 ? 'The rhythm run or bike also replaces the tempo set.' : ''}</p>${d !== 1 ? choice('bike', 'Use the bike substitute', o.bike, 'Replaces the extra outdoor run. Do only one.') : ''}</div>
- ${w === 4 && d === 2 ? choice('tempo', 'Tempo intervals', o.tempo, 'Swap the sprint-float block for tempo intervals.') : ''}
- ${!o.extended ? `<p>${w === 6 ? 'No add-ons during the lighter final week.' : 'Week 5 allows an add-on on one day only. Another session already has it.'}</p>` : ''}
- <p class="tip">${caps[w - 1]}</p><button class="solid full">Apply options</button></form>`,
+ ${(weekend || w === 4) && d === 2 ? choice('tempo', 'Tempo intervals', o.tempo, 'Swap the sprint-float block for tempo intervals.') : ''}
+ ${!weekend && !o.extended ? `<p>${w === 6 ? 'No add-ons during the lighter final week.' : 'Week 5 allows an add-on on one day only. Another session already has it.'}</p>` : ''}
+ <p class="tip">${focusText(w)}</p><button class="solid full">Apply options</button></form>`,
   );
   const form = $('#config'),
     refresh = (event) => {
@@ -485,16 +619,21 @@ function workoutOptions() {
         if (form.elements.second.checked || !form.elements.impact.checked) j.checked = false;
         j.disabled = !form.elements.impact.checked;
       }
+      if (weekend) {
+        const picks = ['fromBlocks', 'impact', 'plates'].map((k) => form.elements[k]).filter(Boolean);
+        if (picks.includes(event?.target) && event.target.checked)
+          for (const b of picks) if (b !== event.target) b.checked = false;
+      }
       const blockBox = form.elements.fromBlocks;
       if (blockBox) {
         if (blockBox.checked && form.elements.mode.value === 'extended')
           form.elements.mode.value = 'track';
         form.querySelector('option[value=extended]').disabled = blockBox.checked || !o.extended;
         if (blockBox.checked) {
-          form.elements.second.checked = false;
+          if (form.elements.second) form.elements.second.checked = false;
           if (form.elements.jumpSet) form.elements.jumpSet.checked = false;
         }
-        form.elements.second.disabled = blockBox.checked || w < 3 || w > 5;
+        if (form.elements.second) form.elements.second.disabled = blockBox.checked || w < 3 || w > 5;
         if (form.elements.jumpSet)
           form.elements.jumpSet.disabled = blockBox.checked || !form.elements.impact.checked;
       }
@@ -536,6 +675,13 @@ function workoutOptions() {
   };
 }
 function timelineView() {
+  if (weekend)
+    return modal(
+      'Six-week plan',
+      `<p>One Saturday session per weekend. Monday through Friday are free of extra workouts. Sunday is for rest or easy ball skills.</p>
+ ${weekendFocus.map(([title, desc], i) => `<div class="phase"><div class="row"><h3>${i + 1} · ${fmt(dateAt(5, i + 1), true)} · ${title}</h3>${ib('week:' + (i + 1), 'right', 'Go to week ' + (i + 1))}</div><p>${desc}</p><small>Sunday · Rest or ${skillTitle(sunday(i + 1)).toLowerCase()}</small></div>`).join('')}
+ <p class="tip">${inSeasonTip}</p>${btn('season', 'Training schedule', 'outline full')}`,
+    );
   modal(
     'Six-week plan',
     `<p>Three sessions per week. Start with acceleration, work on the curve, then find your 200 m and 400 m rhythm. Stay relaxed and take full recovery.</p>
@@ -546,7 +692,8 @@ function court(i) {
   const checked = state.court[w + '-' + i];
   modal(
     i ? 'Passing reads' : 'Ball handling',
-    `<div class="kicker">Week ${w} · ${i ? 'Saturday' : 'Tuesday'} · Optional</div>
+    `<div class="kicker">Week ${w} · ${weekend ? 'Sunday' : i ? 'Saturday' : 'Tuesday'} · Optional</div>
+ ${weekend ? '<p class="tip">Rest is the first choice. If fresh, try up to eight easy minutes on Sunday. Skip these drills on a game or practice weekend. No sprints, jumping or lifting.</p>' : ''}
  <p>Keep this easy. Walk for two minutes and gently move your ankles and shoulders first. Skip if you’re sore or have practice.</p>
  ${courtIDs[i]
    .map((id) => {
@@ -555,14 +702,14 @@ function court(i) {
    })
    .join('')}
  <p>Rest 30–60 seconds between efforts. Finish with a minute of easy walking. Stop if anything hurts.</p>
- ${btn('markcourt:' + i, checked ? 'Undo court day' : 'Complete court day', 'solid full')}`,
+ ${canPlay() ? btn('markcourt:' + i, checked ? 'Undo court day' : 'Complete court day', 'solid full') : btn('close', 'Sunday preview · Done', 'outline full')}`,
   );
 }
 function guide(x, guided = false) {
   const g = library[x.name],
     advanced = ['MF03', 'Plyometrics'].includes(x.kind);
   return `<div class="guide-title">${badge(x.kind === 'Strength' || x.kind === 'MF03' ? 'weight' : x.kind === 'Point guard' ? 'ball' : x.kind === 'Plyometrics' ? 'jump' : 'track')}<div><small class="kicker">${x.kind}</small><h2>${x.name}</h2></div></div>
- <div class="big-dose">${x.dose === 'See weekly dose' ? startDose(w) : x.dose}</div>
+ <div class="big-dose">${x.dose === 'See weekly dose' ? startDose(w, weekend) : x.dose}</div>
  ${advanced ? `<p class="warn">${x.kind === 'MF03' ? mfRules : 'Only with clearance and supervision. Choose grounded steps if you cannot land softly, evenly and pain-free.'}</p>` : ''}
  <p>${g.how}</p>
  ${guided ? `<p class="tip">${x.cue}</p>` : `<h3>Muscles</h3><p>${g.muscles}</p><h3>Why it helps</h3><p>${g.why}</p>`}
@@ -576,8 +723,9 @@ function start() {
   modal(
     st.done ? 'Resume workout' : 'Before you start',
     `<div class="kicker">Week ${w} · ${days[d].id} · ${s.minutes} min</div>
- <h3>${weekName()}</h3><p>${record().fromBlocks ? starts[w - 1][2] + ' Take full recovery between reps. Keep the planned standing accelerations.' : caps[w - 1]}</p>
+ <h3>${weekName()}</h3><p>${record().fromBlocks ? blockPractice(w, weekend)[2] + ' Take full recovery between reps. Keep the planned standing accelerations.' : focusText(w)}</p>
  <div class="notice">${icon('shield')}<p>${cleared}</p></div>
+ ${weekend ? `<p class="warn">${inSeasonTip}</p>` : ''}
  <p>Use a clear outdoor lane and train with an adult. Warm up again if resuming later. Skip overlapping team work, games or hard practices.</p>
  ${s.items.some((x) => x.kind === 'MF03') ? `<p>${mfRules}</p>` : ''}
  <p class="warn">${stopText}</p>
@@ -602,6 +750,15 @@ function runner() {
   );
 }
 function jumpPlan() {
+  if (weekend)
+    return modal(
+      'Vertical jump training',
+      `<p>Keep jumps on a fresh Saturday, after warming up and before sprinting. Use only clinician-cleared movements with a coach. Never add weight to jumps.</p>
+ <div class="phase"><h3>Weeks 1 and 2 · Control</h3><p>Use grounded stops and side steps. Chair squats and bridges support two-foot power. Step-ups and calf raises build single-leg drive.</p></div>
+ <div class="phase"><h3>Week 4 · Two-foot takeoff</h3><p>If cleared and fresh, try one set of three small jump-and-reach reps instead of calf rises. Keep landings quiet and hold each for two seconds. Stay grounded if using starting blocks.</p></div>
+ <div class="phase"><h3>Week 5 · Lateral control</h3><p>Choose one set of two small side hops each way or stay grounded. Do not add plate resistance on a jump day.</p></div>
+ <p class="tip">Weeks 3 and 6 are for relaxed running. Skip jumping on game weekends and stop for pain or uneven landings.</p>${btn('close', 'Done', 'solid full')}`,
+    );
   modal(
     'Vertical jump training',
     `<p>These drills are already in sessions A and B. Do them while fresh after warming up. Save the strength block for after the sprints.</p>
@@ -626,7 +783,7 @@ function logForm() {
     `<form id="logform">
  <div class="kicker">Week ${w} · Session ${days[d].id} · ${status.done} of ${status.total} done</div>
  <p>Enter what you actually did. Shortened sessions count in your log.</p>
- <div class="fields"><label>Date<input type="date" name="date" value="${x.date || today()}" required></label>
+ <div class="fields"><label>Date<input type="date" name="date" value="${x.date || today()}" ${weekend ? 'readonly' : ''} required></label>
  <label>Minutes<input type="number" inputmode="numeric" name="minutes" required min="0" max="240" value="${x.minutes ?? (status.complete ? session().minutes : '')}" placeholder="0"></label></div>
  ${['effort', 'pain'].map((k, i) => `<label>${i ? 'Back pain' : 'Effort'} <output id="${k}">${x[k] ?? 0} / 10</output><input type="range" min="0" max="10" name="${k}" value="${x[k] ?? 0}"></label><div class="row"><small>${i ? 'None' : 'Rest'}</small><small>${i ? 'Severe' : 'Maximum'}</small></div>`).join('')}
  <p id="feedback" class="warn" hidden></p>
@@ -653,6 +810,8 @@ function logForm() {
   f.onsubmit = (e) => {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(f));
+    if (!x.date && !canTrain()) return preview();
+    if (weekend) data.date = x.date || today();
     current().log = data;
     const ok = save();
     close();
@@ -682,6 +841,12 @@ function exportData() {
       'Optional activities',
     ],
   ];
+  rows.push(...sessionRows());
+  for (const past of state.archives || []) rows.push(...past.rows);
+  downloadCSV(rows);
+}
+function sessionRows() {
+  const rows = [];
   for (const t of allStats()) {
     const x = t.log;
     const extraDone = optionalItems(t.day)
@@ -693,7 +858,7 @@ function exportData() {
         t.week,
         days[t.day].id,
         titles[t.day],
-        x?.date,
+        x?.date || (weekend ? iso(dateAt(5, t.week)) : ''),
         x?.minutes,
         x?.effort,
         x?.pain,
@@ -712,7 +877,7 @@ function exportData() {
         k.split('-')[0],
         'Court',
         k.endsWith('0') ? 'Ball handling' : 'Passing reads',
-        '',
+        weekend ? iso(dateAt(6, Number(k.split('-')[0]))) : '',
         '',
         '',
         '',
@@ -724,6 +889,9 @@ function exportData() {
         '',
         '',
       ]);
+  return rows;
+}
+function downloadCSV(rows) {
   const csv = rows
     .map((row) =>
       row
@@ -737,7 +905,7 @@ function exportData() {
   const url = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' }));
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'court-track-' + today() + '.csv';
+  a.download = (weekend ? 'court-track-weekends-' : 'court-track-') + today() + '.csv';
   document.body.append(a);
   a.click();
   a.remove();
@@ -746,25 +914,135 @@ function exportData() {
 function dates() {
   modal(
     'Start date',
-    `<form id="dateform"><label>First Monday<input type="date" name="date" value="${state.start}" required></label>
- <p>Pick a date to set the first Monday on or after it. This changes the planned dates and keeps your existing logs.</p><button class="solid full">Update calendar</button></form>`,
+    `<form id="dateform"><label>First ${weekend ? 'Saturday' : 'Monday'}<input type="date" name="date" value="${weekend ? iso(dateAt(5, 1)) : state.start}"  required></label>
+ <p>Pick a date to set the first ${weekend ? 'Saturday' : 'Monday'} on or after it. This changes the planned dates and keeps your existing logs.</p><button class="solid full">Update calendar</button></form>`,
   );
   $('#dateform').onsubmit = (e) => {
     e.preventDefault();
     const a = new Date(e.target.elements.date.value + 'T12:00');
     a.setDate(a.getDate() + ((8 - a.getDay()) % 7));
-    state.start = iso(a);
+    state.start = weekend ? mondayForSaturday(e.target.elements.date.value) : iso(a);
+    if (weekend) followCalendar();
     save();
     close();
     draw();
-    toast('Week 1 starts ' + fmt(a, true));
+    toast('Week 1 starts ' + fmt(dateAt(weekend ? 5 : 0, 1), true));
   };
+}
+function trainingSchedule() {
+  modal(
+    'Training schedule',
+    `<form id="scheduleForm">
+ <label class="choice"><input type="radio" name="mode" value="weekend" ${weekend ? 'checked' : ''}><span><strong>Basketball season · Weekends only</strong><small>One Saturday workout. Rest or eight minutes of optional ball skills on Sunday. Weekdays are for previewing the plan.</small></span></label>
+ <label class="choice"><input type="radio" name="mode" value="full" ${weekend ? '' : 'checked'}><span><strong>Full schedule · After basketball</strong><small>Return to the original three workouts each week and optional skill days.</small></span></label>
+ <div id="seasonEnd"><label>Last day of basketball season (optional)<input type="date" name="end" min="${today()}" value="${weekend ? esc(preference.end) : ''}"></label><p>Leave this blank to stay on weekends until you change schedules. If you enter a date, the full plan returns the day after it.</p></div>
+ <p class="tip">Each schedule keeps its own progress on this device. You can see previous logs in Progress.</p>
+ <button class="solid full">Save schedule</button></form>`,
+  );
+  const f = $('#scheduleForm');
+  const sync = () => {
+    const full = f.elements.mode.value === 'full';
+    $('#seasonEnd').hidden = full;
+    f.elements.end.disabled = full;
+  };
+  f.onchange = sync;
+  sync();
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    const mode = f.elements.mode.value,
+      end = mode === 'weekend' ? f.elements.end.value : '';
+    try {
+      localStorage.setItem(scheduleKey, JSON.stringify({ mode, end }));
+    } catch {
+      close();
+      toast('Could not save the schedule. Check device storage.');
+      return;
+    }
+    close();
+    location.reload();
+  };
+}
+function archiveHistory(data) {
+  return (data.archives || [])
+    .map(
+      ({ start, rows }) =>
+        '<div class="phase"><h3>Six weeks from ' +
+        fmt(new Date(start + 'T12:00'), true) +
+        '</h3>' +
+        rows
+          .map(
+            (r) =>
+              '<p><strong>' +
+              esc(r[3]) +
+              ' · ' +
+              esc(r[2]) +
+              '</strong><br>' +
+              esc(r[7]) +
+              ' of ' +
+              esc(r[8]) +
+              ' drills' +
+              (r[4] ? ' · ' + esc(r[4]) + ' min' : '') +
+              (r[10] ? '<br>' + esc(r[10]) : '') +
+              '</p>',
+          )
+          .join('') +
+        '</div>',
+    )
+    .join('');
+}
+function previousHistory() {
+  const previous = readSaved(storageKey(!weekend));
+  const logged = Object.entries(previous.sessions || {})
+    .filter(([id, r]) => r.log)
+    .sort((a, b) => b[1].log.date.localeCompare(a[1].log.date));
+  modal(
+    weekend ? 'Full schedule history' : 'Weekend history',
+    `<p>These entries belong to your other schedule. Switch schedules to edit them or export a CSV.</p>
+ ${
+   logged.length
+     ? logged
+         .map(([id, r]) => {
+           const [week, day] = id.split('-').map(Number),
+             x = r.log;
+           return `<div class="phase"><strong>Week ${week} · ${titles[day]}</strong><p>${esc(x.date)} · ${esc(x.minutes)} min · Effort ${esc(x.effort)}/10 · Back pain ${esc(x.pain)}/10</p><small class="notes">${[x.note, x.lift, x.starts, x.reach ? 'Jump reach ' + x.reach + ' in' : ''].filter(Boolean).map(esc).join('<br>')}</small></div>`;
+         })
+         .join('')
+     : previous.archives?.length
+       ? ''
+       : '<p>No sessions logged on this schedule yet.</p>'
+ }
+ ${archiveHistory(previous)}
+ ${btn('close', 'Done', 'solid full')}`,
+  );
+}
+function preview() {
+  modal(
+    'Saturday preview',
+    `<div class="kicker">Week ${w} · ${fmt(dateAt(5), true)}</div><h3>${titles[d]} · ${session().minutes} min</h3><p>${focusText(w)}</p>
+ ${session()
+   .blocks.map((b, i) =>
+     btn(
+       'previewBlock:' + i,
+       badge(b.icon, b.icon) +
+         '<span class="grow">' +
+         b.title +
+         '<small>' +
+         b.minutes +
+         ' min</small></span>' +
+         icon('right', 16),
+       'event',
+     ),
+   )
+   .join('')}
+ <p class="tip">Workouts and checkmarks open Saturday. Tap an exercise to review its technique any day. ${inSeasonTip}</p>${btn('close', 'Close preview', 'solid full')}`,
+  );
 }
 function settings() {
   modal(
     'Settings',
     `<div class="menu">${[
-      ['dates', 'calendar', 'Program starts ' + fmt(dateAt(0, 1), true)],
+      ['season', 'ball', 'Training schedule'],
+      ['dates', 'calendar', 'Program starts ' + fmt(dateAt(weekend ? 5 : 0, 1), true)],
       ['safe', 'shield', 'Training safety'],
       ['install', 'plus', 'Add to iPhone'],
       ['tour', 'play', 'Watch the 40-second demo'],
@@ -851,6 +1129,10 @@ document.addEventListener(
   true,
 );
 document.addEventListener('change', (e) => {
+  if (!canTrain() && e.target.matches('[data-check],[data-extra]')) {
+    e.target.checked = !e.target.checked;
+    return;
+  }
   if (e.target.matches('[data-extra]')) {
     const code = e.target.dataset.extra;
     if (e.target.checked && d !== 1 && ['40', '41'].includes(code.slice(1))) {
@@ -883,7 +1165,29 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   const [a, v] = el.dataset.a.split(':'),
     n = +v;
+  if (
+    !canTrain() &&
+    (['start', 'go', 'done', 'undo', 'skip', 'prev'].includes(a) || (a === 'log' && !record().log))
+  ) {
+    preview();
+    return;
+  }
   switch (a) {
+    case 'season':
+      trainingSchedule();
+      break;
+    case 'history':
+      previousHistory();
+      break;
+    case 'preview':
+      preview();
+      break;
+    case 'previewBlock':
+      close();
+      openBlocks.add(n);
+      draw();
+      $('#b' + n).parentElement.scrollIntoView({ block: 'start' });
+      break;
     case 'view':
       view = v;
       draw(true);
@@ -897,6 +1201,7 @@ document.addEventListener('click', (e) => {
     case 'week':
       close();
       w = n;
+      if (weekend) d = saturday(w);
       openBlocks = new Set([0]);
       save();
       draw();
@@ -907,7 +1212,7 @@ document.addEventListener('click', (e) => {
       if (a === 'visit') focusSession(week, day);
       else {
         w = week;
-        d = day;
+        d = weekend ? saturday(week) : day;
         save();
         logForm();
       }
@@ -965,9 +1270,10 @@ document.addEventListener('click', (e) => {
       timelineView();
       break;
     case 'court':
-      court(n);
+      court(weekend ? sunday(w) : n);
       break;
     case 'markcourt': {
+      if (!canPlay() || (weekend && n !== sunday(w))) break;
       const k = w + '-' + n;
       state.court[k] = !state.court[k];
       close();
@@ -1061,12 +1367,40 @@ document.addEventListener('click', (e) => {
       break;
   }
 });
+// Keep the active day correct when a Home Screen app is left open overnight.
+let renderedDate = today();
+function refreshDay() {
+  if (weekend !== isSeason()) {
+    location.reload();
+    return;
+  }
+  if (renderedDate !== today()) {
+    renderedDate = today();
+    if (weekend) {
+      close();
+      returnToStep = false;
+      followCalendar();
+      save();
+      draw(true);
+    }
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshDay();
+});
+window.addEventListener('pageshow', refreshDay);
+window.addEventListener('storage', (e) => {
+  if (e.key === scheduleKey) location.reload();
+});
+setInterval(refreshDay, 30000);
+followCalendar();
 draw();
+if (!saved.start || (weekend && (w !== saved.week || state.start !== saved.start))) save();
 if (
   'serviceWorker' in navigator &&
   (location.protocol === 'https:' || location.hostname === 'localhost')
 ) {
   navigator.serviceWorker
-    .register('./sw.js', { scope: './' })
+    .register('./sw.js', { scope: './', updateViaCache: 'none' })
     .catch(() => toast('Offline mode unavailable. Use an internet connection.'));
 }

@@ -1,4 +1,4 @@
-const CACHE = 'court-track-v2';
+const CACHE = 'court-track-v3';
 const root = new URL('./', self.location.href);
 const assets = [
   './',
@@ -21,7 +21,7 @@ self.addEventListener('install', (e) =>
   e.waitUntil(
     caches
       .open(CACHE)
-      .then((c) => c.addAll(assets))
+      .then((c) => c.addAll(assets.map((url) => new Request(url, { cache: 'reload' }))))
       .then(() => self.skipWaiting()),
   ),
 );

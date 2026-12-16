@@ -16,6 +16,32 @@ const caps = [
   'Use at most one extended sprint day this week. It replaces that day’s strength and jump work.',
   'Fewer reps this week. Use one easy set, skip extra jumps and write down what felt smooth.',
 ];
+// One main session per weekend. The existing full program remains available after the season.
+const saturday = (week) => (week - 1) % 3;
+const sunday = (week) => (week - 1) % 2;
+const weekendFocus = [
+  [
+    'Starts and takeoff',
+    'Use grounded landings, relaxed standing accelerations and one light strength set. Only practice blocks with clearance and a coach.',
+  ],
+  [
+    'Bend mechanics',
+    'Run tall on the curve. Use lateral steps and one easy set for single-leg strength.',
+  ],
+  [
+    '200 m and 400 m rhythm',
+    'Choose one relaxed interval pattern. Walk until your breathing returns to normal.',
+  ],
+  [
+    'Drive and balance',
+    'Keep the standing starts. With clearance, choose coached block starts or one set of low jumps.',
+  ],
+  [
+    'Control on the curve',
+    'Keep one light set of strength work. Choose low hops only if cleared, rested and landing quietly.',
+  ],
+  ['Easy rhythm', 'Use just two relaxed intervals with full recovery. No time trials or extra sprints.'],
+];
 const library = { ...window.SPRINT_GUIDE };
 const extra = {};
 function drill(id, name, dose, cue, muscles, why, how, kind = 'Strength', rest = 75) {
@@ -258,8 +284,19 @@ const starts = [
   [2, 10, 'Rehearse the 400 m stagger. Accelerate smoothly without racing the first bend.'],
   [1, 5, 'Choose one smooth start. Stop while fresh and review your first steps.'],
 ];
-function startDose(week) {
-  const [reps, distance] = starts[week - 1];
+function blockPractice(week, season = false) {
+  if (season)
+    return week === 1
+      ? [1, 5, 'Check the pedal fit and practice a smooth push on a straight.']
+      : [
+          2,
+          5,
+          'Repeat a smooth push on the coach’s cue. Use one start if this is your first block session.',
+        ];
+  return starts[week - 1];
+}
+function startDose(week, season = false) {
+  const [reps, distance] = blockPractice(week, season);
   return reps + ' × ' + distance + ' yd';
 }
 drill(
@@ -289,7 +326,7 @@ const sessionKey = (w, d) => w + '-' + d;
 function options(w, d, s) {
   const saved = s.sessions[sessionKey(w, d)] || {};
   const otherExtra = days.some((a, i) => i !== d && s.sessions[sessionKey(w, i)]?.mode === 'extended');
-  const extended = w !== 6 && !(w === 5 && otherExtra);
+  const extended = !s.weekend && w !== 6 && !(w === 5 && otherExtra);
   const mode =
     saved.fromBlocks && d === 0 && saved.mode === 'extended'
       ? 'track'
@@ -304,12 +341,14 @@ function options(w, d, s) {
     otherExtra,
     fromBlocks: d === 0 && !!saved.fromBlocks,
     plates: !!saved.plates && d === 1 && w >= 3 && w <= 5 && !saved.second && !saved.jumpSet,
-    jumpSet: !!saved.jumpSet && !saved.fromBlocks,
-    impact: !!saved.impact && w > 1 && w < 6,
+    jumpSet: !s.weekend && !!saved.jumpSet && !saved.fromBlocks,
+    impact:
+      !!saved.impact &&
+      (s.weekend ? (w === 4 || w === 5) && !saved.fromBlocks && !saved.plates : w > 1 && w < 6),
     machine: !!saved.machine,
     bike: !!saved.bike,
     tempo: !!saved.tempo,
-    second: !!saved.second && !saved.fromBlocks && w >= 3 && w <= 5,
+    second: !s.weekend && !!saved.second && !saved.fromBlocks && w >= 3 && w <= 5,
   };
 }
 function makeSession(w, d, s) {
@@ -327,7 +366,8 @@ function makeSession(w, d, s) {
     run.items[1].dose = d === 0 ? '2 × 20 yd' : d === 1 ? '2 reps' : '2 rounds';
     run.minutes = 8;
   }
-  if (w === 4 && d === 2 && !more) run.items.splice(tempo ? 0 : 1, 1);
+  if ((s.weekend || w === 4) && d === 2 && !more) run.items.splice(tempo ? 0 : 1, 1);
+  if (s.weekend && d === 2) run.minutes = w === 6 ? 5 : 8;
   if (more && d !== 1) {
     bonus.items.splice(bike ? 0 : 1, 1);
     if (d === 2) {
@@ -350,18 +390,20 @@ function makeSession(w, d, s) {
       prep,
       impact
         ? 'Use only coach-cleared, low jumps while fresh. Rest 60–90 seconds. Stop on an uneven landing.'
-        : 'Both feet stay close to the ground. Choose low jumps in Workout options from week 2 only if cleared.',
+        : s.weekend
+          ? 'Stay grounded. Use quiet steps and controlled stops. Skip this section if your legs feel heavy.'
+          : 'Both feet stay close to the ground. Choose low jumps in Workout options from week 2 only if cleared.',
     );
   }
   block('Sprint mechanics', 'shoe', tech.minutes, tech.items);
   if (fromBlocks) {
     const launch = get('launch');
-    launch.cue = starts[w - 1][2] + ' ' + launch.cue;
-    launch.dose = startDose(w);
+    launch.cue = blockPractice(w, s.weekend)[2] + ' ' + launch.cue;
+    launch.dose = startDose(w, s.weekend);
     block(
       'Starting blocks',
       'track',
-      starts[w - 1][0] === 1 ? 5 : 8,
+      blockPractice(w, s.weekend)[0] === 1 ? 5 : 8,
       [get('set'), launch],
       'Use secure blocks and a track coach. Build up smoothly, well below maximum. Rest 2–3 minutes or longer between starts and before standing accelerations. Skip this section if tired or sore.',
     );

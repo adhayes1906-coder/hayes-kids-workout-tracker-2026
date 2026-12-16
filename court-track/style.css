@@ -1747,3 +1747,128 @@ li {
     padding: 0 14px;
   }
 }
+.season-banner {
+  width: 100%;
+  display: flex;
+  gap: 9px;
+  justify-content: flex-start;
+  align-items: center;
+  background: #e2f1e8;
+  color: #12584d;
+  border-radius: 12px;
+  padding: 9px 16px;
+  min-height: 45px;
+  font-size: 14px;
+  font-weight: 500;
+  margin-bottom: 14px;
+}
+.season-banner b {
+  font-weight: 730;
+}
+.season-banner svg:last-child {
+  margin-left: auto;
+}
+.weekend-days {
+  display: grid;
+  gap: 9px;
+  margin-top: 12px;
+}
+.weekend-days .day small {
+  display: block;
+}
+.weekend-days .day {
+  justify-content: start;
+}
+.offday {
+  padding-block: 9px;
+}
+.offday .badge {
+  height: 36px;
+  width: 36px;
+  background: transparent;
+  color: #819690;
+}
+.offday small {
+  font-size: 12px;
+}
+.offday strong {
+  color: #5f7470;
+}
+.weekend-calendar .event:not(.offday) {
+  background: #f1faf5;
+}
+.weekend-calendar .event:last-child {
+  border-radius: 0 0 16px 16px;
+}
+.block {
+  scroll-margin-top: 90px;
+}
+.check input:disabled {
+  cursor: default;
+}
+.check input:disabled + span {
+  opacity: 0.63;
+}
+.season-advice {
+  font-size: 13px;
+}
+@media (max-width: 880px) {
+  .weekend-days {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 0;
+  }
+  .weekend-days .day {
+    flex-direction: row;
+    gap: 8px;
+    text-align: left;
+    padding: 10px;
+  }
+  .weekend-days .day strong {
+    font-size: 14px;
+  }
+  .weekend-days .day small {
+    font-size: 11px;
+    line-height: 1.25;
+  }
+}
+@media (max-width: 640px) {
+  .weekend-days {
+    margin-top: 12px;
+    gap: 6px;
+  }
+  .weekend-days .day {
+    gap: 6px;
+    padding: 10px 7px;
+  }
+  .weekend-days .letter {
+    flex: none;
+  }
+  .season-banner {
+    font-size: 13px;
+    min-height: 42px;
+    margin-bottom: 10px;
+    padding: 9px 12px;
+    gap: 7px;
+  }
+  .offday {
+    padding-block: 7px;
+  }
+  .offday small {
+    font-size: 11px;
+  }
+  .offday .badge {
+    height: 30px;
+    width: 39px;
+  }
+}
+@media (max-width: 370px) {
+  .weekend-days .day {
+    padding: 8px 6px;
+  }
+  .weekend-days .day small {
+    font-size: 10px;
+  }
+  .season-banner {
+    font-size: 12px;
+  }
+}
